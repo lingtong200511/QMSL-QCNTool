@@ -1,4 +1,4 @@
-﻿#include <CLI11.hpp>
+#include <CLI11.hpp>
 #include "QCLoader.h"
 #include <iostream>
 #include <String>
@@ -241,6 +241,118 @@ std::string createFilePath(const std::string &current_path)
     return file_path;
 }
 
+void MonitorNetwork(DiagInfo &info)
+{
+    std::cout << "\nCollecting Network Parameters...\n";
+
+    // 1. Operating Mode
+    unsigned long phoneMode = 0;
+    if (QLIB_GetPhoneOperatingMode(info.hndl, &phoneMode))
+    {
+        std::cout << "Operating Mode: " << phoneMode;
+        switch (phoneMode)
+        {
+            case 0: std::cout << " (Power Off)"; break;
+            case 1: std::cout << " (FTM)"; break;
+            case 2: std::cout << " (Offline)"; break;
+            case 3: std::cout << " (Offline Analog)"; break;
+            case 4: std::cout << " (Offline CDMA)"; break;
+            case 5: std::cout << " (Online)"; break;
+            case 6: std::cout << " (LPM)"; break;
+            case 7: std::cout << " (Reset)"; break;
+            case 8: std::cout << " (Net Test GW)"; break;
+            default: std::cout << " (Unknown)"; break;
+        }
+        std::cout << std::endl;
+    }
+    else
+    {
+        std::cout << "Failed to get Operating Mode." << std::endl;
+    }
+
+    // 2. Call State and System Mode
+    unsigned long callState = 0;
+    unsigned long systemMode = 0;
+    if (QLIB_GetPhoneCallState_V2(info.hndl, &callState, &systemMode))
+    {
+        std::cout << "Call State: " << callState << std::endl;
+        std::cout << "System Mode: " << systemMode;
+        switch (systemMode)
+        {
+            case 0: std::cout << " (No Service)"; break;
+            case 1: std::cout << " (AMPS)"; break;
+            case 2: std::cout << " (CDMA)"; break;
+            case 3: std::cout << " (GSM)"; break;
+            case 4: std::cout << " (HDR)"; break;
+            case 5: std::cout << " (WCDMA)"; break;
+            case 6: std::cout << " (GPS)"; break;
+            case 7: std::cout << " (GW)"; break;
+            case 8: std::cout << " (WLAN)"; break;
+            case 9: std::cout << " (LTE)"; break;
+            case 10: std::cout << " (GWL)"; break;
+            default: std::cout << " (Unknown)"; break;
+        }
+        std::cout << std::endl;
+    }
+    else
+    {
+        std::cout << "Failed to get Call State/System Mode." << std::endl;
+    }
+
+    // 3. Rx Level (Try FTM commands - might work in Online for some targets/modes)
+    // Try GSM RSSI
+    unsigned long rssi = 0;
+    if (QLIB_FTM_GET_RSSI(info.hndl, &rssi))
+    {
+         std::cout << "GSM RSSI: " << rssi << std::endl;
+    }
+
+    // Try Rx Level dBm
+    short rxAGC = 0;
+    short rxPowerdBm = 0;
+    unsigned short ftmError = 0;
+    if (QLIB_FTM_GET_RX_LEVEL_DBM(info.hndl, &rxAGC, &rxPowerdBm, &ftmError))
+    {
+        if (ftmError == 0)
+        {
+             std::cout << "Rx AGC: " << rxAGC << std::endl;
+             std::cout << "Rx Power (dBm/10): " << rxPowerdBm << " (" << (rxPowerdBm/10.0) << " dBm)" << std::endl;
+        }
+    }
+
+    // 4. Legacy Status (CDMA/Analog mainly, but might give channel)
+    unsigned long ESN = 0;
+    unsigned short RF_mode = 0;
+    unsigned long MIN1_Analog = 0;
+    unsigned long MIN1_CDMA = 0;
+    unsigned short MIN2_Analog = 0;
+    unsigned short MIN2_CDMA = 0;
+    unsigned short CDMA_RX_State = 0;
+    unsigned char CDMA_Good_Frames = 0;
+    unsigned short Analog_Bad_Frames = 0;
+    unsigned short Analog_Word_Syncs = 0;
+    unsigned short Entry_Reason = 0;
+    unsigned short Current_Chan = 0;
+    unsigned char CDMA_Code_Chan = 0;
+    unsigned short Pilot_Base = 0;
+    unsigned short SID = 0;
+    unsigned short NID = 0;
+    unsigned short LocaID = 0;
+    unsigned short RSSI = 0;
+    unsigned char Power = 0;
+
+    if (QLIB_DIAG_STATUS_REQUEST_F(info.hndl, &ESN, &RF_mode, &MIN1_Analog, &MIN1_CDMA, &MIN2_Analog, &MIN2_CDMA, &CDMA_RX_State,
+        &CDMA_Good_Frames, &Analog_Bad_Frames, &Analog_Word_Syncs, &Entry_Reason, &Current_Chan, &CDMA_Code_Chan,
+        &Pilot_Base, &SID, &NID, &LocaID, &RSSI, &Power))
+    {
+        std::cout << "Legacy Status:" << std::endl;
+        std::cout << "  RF Mode: " << RF_mode << std::endl;
+        std::cout << "  Channel: " << Current_Chan << std::endl;
+        std::cout << "  SID: " << SID << std::endl;
+        std::cout << "  NID: " << NID << std::endl;
+    }
+}
+
 int main(int argc, char **argv)
 {
     CLI::App app{"QCNTool"};
@@ -248,19 +360,21 @@ int main(int argc, char **argv)
     app.set_help_flag("-h,--help", "a tool to download/flash qcn from/to your phone");
     bool writeqcn = false;
     bool readqcn = false;
+    bool monitor = false;
     int targetport = 0;
     std::string targetpath;
     app.add_flag("--write, -w", writeqcn, "Write qcn to your phone");
     app.add_flag("--read, -r", readqcn, "Backup qcn from your phone");
+    app.add_flag("--monitor, -m", monitor, "Monitor Network Parameters (Mode, Band, RSSI)");
     app.add_option("--port, -p", targetport, "Set 901D port number")->required();
     app.add_option("--file, -f", targetpath, "QCN file path");
     CLI11_PARSE(app, argc, argv);
     // 创建DiagInfo实例并赋值
     DiagInfo info;
     info.portnum = targetport;
-    if (writeqcn == readqcn)
+    if ((writeqcn && readqcn) || (monitor && (writeqcn || readqcn)))
     {
-        std::cout << "Invalid function quest";
+        std::cout << "Invalid function quest. Please select only one action.";
         return 1;
     }
     std::cout << "a small free tool to flash/backup qcn into/from your phone\n";
@@ -269,7 +383,12 @@ int main(int argc, char **argv)
         QLIB_DisconnectServer(info.hndl);
         return 1;
     }
-    if (writeqcn)
+
+    if (monitor)
+    {
+        MonitorNetwork(info);
+    }
+    else if (writeqcn)
     {
         if (targetpath == "")
         {
@@ -303,7 +422,7 @@ int main(int argc, char **argv)
             }
         }
     }
-    if (readqcn)
+    else if (readqcn)
     {
         if (targetpath.empty())
         {
